@@ -114,6 +114,7 @@ fn run_farm(
         }
         println!("\nCreating {} Fence\n", fence.name);
         sort_wins_by_parameter(&mut fence, &force_options, &mut lookup_table);
+        exit_if_fence_has_no_books(fence);
 
         let bias_betmode: Vec<BiasJson> = config_file.bias[bias_index].bias.clone();
         let mut bias_fence: Option<BiasJson> = None;
@@ -736,6 +737,47 @@ fn sort_wins_by_parameter(
     }
 }
 
+fn exit_if_fence_has_no_books(fence: &Fence) {
+    if !fence.win_dist.is_empty() {
+        return;
+    }
+
+    let search_terms = fence
+        .identity_condition
+        .search
+        .iter()
+        .map(|search_key| format!("{}={}", search_key.name, search_key.value))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let search_description = if search_terms.is_empty() {
+        String::from("<any remaining book>")
+    } else {
+        search_terms
+    };
+    let range_description = if fence.identity_condition.win_range_start == -1.0
+        && fence.identity_condition.win_range_end == -1.0
+    {
+        String::from("<any payout>")
+    } else {
+        format!(
+            "{}..{}",
+            fence.identity_condition.win_range_start, fence.identity_condition.win_range_end
+        )
+    };
+
+    eprintln!(
+        "optimizer fence '{}' matched 0 books after prior fences were assigned. \
+         Search: [{}], payout range: {}, opposite: {}. \
+         Fence identity conditions must be populated and mutually exclusive, \
+         or an earlier overlapping fence may consume all matching book IDs.",
+        fence.name,
+        search_description,
+        range_description,
+        fence.identity_condition.opposite
+    );
+    std::process::exit(1);
+}
+
 fn parse_fence_info(
     fence: &FenceJson,
     total_prob: &mut f64,
@@ -914,10 +956,23 @@ fn create_ancestors(
     let mut already_printed = false;
     let mut bool_added_extra_parms = false;
 
+    let max_loop_count = pig_heaven.num_pigs * 100;
     while (pos_pigs.len() as f64) < (pig_heaven.num_pigs as f64).sqrt()
         || (neg_pigs.len() as f64) < (pig_heaven.num_pigs as f64).sqrt()
     {
         loop_count += 1;
+        if loop_count > max_loop_count {
+            eprintln!(
+                "ERROR: create_ancestors failed to converge after {} iterations. \
+                pos_pigs={}/{}, neg_pigs={}/{}. \
+                Target avg_win={:.4}, fence RTP may be unreachable from sim distribution.",
+                max_loop_count,
+                pos_pigs.len(), (pig_heaven.num_pigs as f64).sqrt() as u32,
+                neg_pigs.len(), (pig_heaven.num_pigs as f64).sqrt() as u32,
+                pig_heaven.avg_win
+            );
+            std::process::exit(1);
+        }
         if !go_back_down {
             std_weight = f64::min(
                 std_weight * (1.0 + 1.0 / (pig_heaven.num_pigs as f64).powf(0.9)),
